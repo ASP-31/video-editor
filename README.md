@@ -1,10 +1,25 @@
 # Frame Flow
 
-Frame Flow is a browser video editor with a media library, timeline, and command field for search and edits.
+Frame Flow is a browser video editor with a media library and timeline. Type commands to search for media or edit the timeline.
 
 See the [prompt reference](#prompt-reference) for examples of every supported edit.
 
-Search, similar, frame grabs, and transcripts run in the sense worker. The planner tries DigitalOcean Gemma, then Gemini 3.5 Flash-Lite through the Gemini API, then Vertex MaaS, then local Gemma E4B. Timeline edits come back as `ops`. The host applies them with `applyOps` into `TimelineEngine`. See [AGENTS.md](AGENTS.md) for the contract.
+## Tech stack
+
+| Layer | Technologies and roles |
+| --- | --- |
+| Editor | React and TypeScript power the UI, Vite serves and builds it, and `@elah/editor` provides the timeline and preview. |
+| Media and storage | WebCodecs encodes MP4 in the browser, WebGL renders effects, and IndexedDB saves projects locally. Media search uses a filesystem vault with an optional NumPy embedding index. |
+| Backend | Sense is a Python service built with FastAPI and Uvicorn. It calls model providers over HTTPX and uses FFmpeg for thumbnails and frame extraction. |
+| AI | The planner uses DigitalOcean Gemma, Gemini, Vertex AI MaaS, or local Gemma E4B. An optional MLX service runs EmbeddingGemma for media search. |
+
+## How Gemini is used
+
+1. Type a command such as **“Trim the selected clip to 2 seconds”** and press **Enter**. The browser sends the command, timeline, media library, selection, and playhead to Sense via `POST /api/v1/command`.
+2. When Gemini is the active planner, Sense sends the typed command, a compact timeline snapshot, a library summary, and the available tool definitions to Gemini’s `generateContent` endpoint. Gemini can ask Sense to search the vault or extract a frame for additional context. For **Find Similar**, Gemini can describe a still or video frame, and EmbeddingGemma can turn that description into a search vector.
+3. For an edit, Gemini calls `apply_ops` with structured operations such as a trim or split. Sense validates the operations and returns them to the browser, where `TimelineEngine` applies them as one undoable step.
+
+The code defaults to Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`). The planner order is **DigitalOcean Gemma → Gemini → Vertex AI MaaS → local Gemma E4B**, depending on configuration and provider availability. Set `GEMINI_API_KEY` in the Sense environment and `SENSE_DO=0` to give Gemini priority. The API key stays in Sense. See the [Sense guide](sense/README.md#gemini-api) for model overrides, fallback behavior, and health checks.
 
 ## Run
 
@@ -42,7 +57,7 @@ SENSE_VAULT="D:/Media/FrameFlow"
 
 Run Sense and Vite on their fixed ports. The MLX service is optional.
 
-1. **MLX** on `:8787`, from `~/code/hackday-mlx` (not this repo). It serves Gemma E4B, EmbeddingGemma, and Parakeet, one model at a time. Smoke: `scripts/smoke_models.py` in that repo. The UI still opens if this process is down. Search then matches names, and the planner skips E4B.
+1. **MLX** on `:8787`, from `~/code/hackday-mlx`. It serves local Gemma E4B and EmbeddingGemma one model at a time. Run `scripts/smoke_models.py` from the MLX repo to check the service. If MLX is down, search matches names and the planner skips E4B.
 
 2. **sense** on `:8765`, from this repo:
 
@@ -81,7 +96,7 @@ Health check, once sense is up:
 curl -s http://127.0.0.1:8765/health
 ```
 
-Read `do_configured`, `do_model`, `gemini_configured` (keys are not returned), `vertex_credentials`, `mlx_url`, `e4b_url`, `vault`, `vault_present`, `embeddings`, `npz_keys`, and `npz_error`.
+Read `do_configured`, `do_model`, `gemini_configured`, `gemini_model`, `vertex_credentials`, `mlx_url`, `e4b_url`, `vault`, `vault_present`, `embeddings`, `npz_keys`, and `npz_error`. The response omits API keys.
 
 Vertex needs Application Default Credentials on the machine that runs the worker:
 
@@ -258,9 +273,7 @@ using local HTTP stand-ins. Run the launcher on the Mac to verify the real model
 
 ## What a command does
 
-The field sends the text, the current timeline, and the visible library to `POST /v1/command`. The worker may call `search_vault`, `similar`, `get_frame`, `transcribe`, `get_timeline`, and `apply_ops`.
-
-Sense tools run in the worker. `apply_ops` comes back to the browser and is applied as one undo step. The media panel refills with classified hits. A status line reports search or edit, then clears when the line is "Done". Planner-offline, timeout, and export failures stay on that line.
+The [command workflow](#how-gemini-is-used) is shared by all planners. Search results appear in the media panel by media type. A status line reports search or edit, then clears when the line is "Done". Planner-offline, timeout, and export failures stay on that line.
 
 Right-click a clip and choose Find similar. Vault clips call `POST /similar`
 with their library id. Browser uploads show an explicit unavailable message:
@@ -279,7 +292,7 @@ The worker does not invent ids.
 
 - A `vault_index_*.json` under `~/HackDayVault` supplies ids, or a scan uses the file path relative to the vault.
 - `vault_index_*.npz` is used only when it has an id array and an embedding matrix that line up. `GET /health` reports `npz_keys` and `npz_error`.
-- Query embeddings and Parakeet come from the MLX worker. If that worker is down, search matches names and the status line says embeddings are offline. Cosine scores are not faked.
+- The MLX worker supplies query embeddings. If it is down, search matches names and the status line says embeddings are offline.
 - If DigitalOcean, Gemini, Vertex, and local E4B are all unavailable, `planner` is `offline`, `ops` stays empty, and the status line says the planner is not loaded. No edit ops are synthesized.
 - The Media panel starts empty. Upload adds files. Search and find-similar show hits as results, and those hits can be placed. The panel does not list the vault on boot.
 - `public/samples` still holds Flower (`flower.mp4`), Bunny (`bunny.mp4`), and Bed (`bed.m4a`) for the worker when the vault folder is missing or empty. A search can return them. They are not seeded into the panel.
@@ -330,7 +343,7 @@ Seconds in, frames at the edge: `Math.round(seconds * fps)`. Track names are V1,
 
 This tree can run the UI and the worker without the models. These still have to be started on the Mac, and this environment cannot load them:
 
-- `~/code/hackday-mlx` must serve EmbeddingGemma, Parakeet, and Gemma E4B, phase-swapping one model at a time. Confirm the HTTP paths or set `SENSE_MLX_EMBED_URL`, `SENSE_MLX_MEDIA_EMBED_URL`, `SENSE_MLX_TRANSCRIBE_URL`, and `SENSE_E4B_URL`.
+- `~/code/hackday-mlx` serves EmbeddingGemma and Gemma E4B one model at a time. Confirm the HTTP paths or set `SENSE_MLX_EMBED_URL`, `SENSE_MLX_MEDIA_EMBED_URL`, and `SENSE_E4B_URL`.
 - `~/HackDayVault` must contain the real media and, if you built one, `vault_index_*.json` and `vault_index_*.npz`. If `/health` shows `embeddings: mismatch`, the npz keys are not the ones listed in `sense/README.md`.
 - `.do.env` (gitignored) may set `DO_MODEL_KEY` for the first planner. `GET /health` reports `do_configured` and `do_model` and does not echo the key.
 - `.gemini.env` (gitignored) may set `GEMINI_API_KEY`. `GET /health` reports `gemini_configured` and does not echo the key.

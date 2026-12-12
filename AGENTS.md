@@ -17,7 +17,7 @@ sense (FastAPI, sense/app.py)             :8765
                 │
                 ▼
         MLX worker (not this repo)             :8787
-          Gemma E4B, EmbeddingGemma, Parakeet
+          Gemma E4B, EmbeddingGemma, optional vault-file analysis
 
 Vault: ~/HackDayVault   (SENSE_VAULT)
 ```
@@ -60,7 +60,7 @@ Busy handoff notes are already in the worker (`DigitalOcean busy; trying Gemini.
 
 `POST /v1/command` body: `command`, `timeline`, `library`, and `selected_clip_ids` when clips are selected.
 
-Sense tools run in the worker: `search_vault`, `similar`, `get_frame`, `transcribe`, `get_timeline`, `apply_ops`.
+Sense runs `search_vault`, `similar`, `get_frame`, `get_timeline`, and `apply_ops` in the worker. The internal `transcribe` tool is for [existing media files on disk](sense/README.md#optional-vault-file-analysis).
 
 `apply_ops` is not executed in Python. The JSON response carries `ops`, `ops_label`, `hits`, `note`, and `planner`. `src/sense/client.ts` parses that. `applyOps` (`src/host/applyOps.ts`) writes the timeline as one undo step. Times are seconds. The host converts with `Math.round(seconds * fps)` (`FPS` is 30 in `src/host/types.ts`).
 
@@ -87,7 +87,7 @@ Find similar is the timeline context menu, then `POST /similar` with `vault_id`.
 ## Product UI
 
 - Monochrome, minimal chrome.
-- One command field under the timeline. No chat transcript.
+- One text command field under the timeline.
 - Type a command and press Enter to submit. Shift+Enter inserts a line break.
 - Media panel classified video / audio / image. Audio and video cards preview from a play control on the card. One preview plays at a time, and Escape stops it. The card click still places the clip. Drag still starts on the card. A card with no `src` shows a disabled play control. Images have none.
 - No demo copy and no track legends.

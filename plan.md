@@ -1,6 +1,6 @@
 # Frame Flow
 
-Original project brief from Hack Day Kochi 2026, Team Ares. For the current repository layout and Windows setup, see [README.md](README.md).
+Original project brief from Hack Day Kochi 2026, Team Ares. The model names below reflect the original plan. See the README for the [current tech stack](README.md#tech-stack), [Gemini workflow and default model](README.md#how-gemini-is-used), and [setup instructions](README.md#run).
 
 **Repo:** [flyme2mars/hackday-elah](https://github.com/flyme2mars/hackday-elah) (MIT)  
 **Local clone:** `~/code/projects/hackday-elah` on Mac (user `apple`)  
@@ -12,14 +12,14 @@ Original project brief from Hack Day Kochi 2026, Team Ares. For the current repo
 
 ## 1. What we are building
 
-Frame Flow is a monochrome browser video editor where a **single agent command field** (not a chat) drives vault search, find-similar, and timeline edits. Preview and the timeline sit on the right. The media library (Video / Audio / Image) sits on the left. The panel starts empty.
+Frame Flow is a monochrome browser video editor with a **single text command field** for vault search, find-similar, and timeline edits. Preview and the timeline sit on the right. The media library (Video / Audio / Image) sits on the left. The panel starts empty.
 
 Natural language like “trim this clip to 2 seconds” or “find clips like this beach shot” becomes tool calls. The planner prefers **DigitalOcean Gemma 4**, then Gemini, then Vertex, then **local Gemma E4B** on the Mac so the demo never dies on rate limits.
 
 ### Product rules (do not break)
 
 - Monochrome, minimal chrome.
-- One agent command field. No chat transcript.
+- Type commands in a single field under the timeline.
 - Separate media panel, classified by video / audio / image.
 - Timeline right-click → Find similar.
 - No demo copy, no track legends like “V1 and V2 picture · A1 sound · T1 titles”.
@@ -46,7 +46,6 @@ sense (FastAPI worker)                   :8765
         MLX worker (hackday-mlx)               :8787
           - Gemma E4B chat (planner tools)
           - EmbeddingGemma (search / similar)
-          - Parakeet (transcription)
 
 Vault: ~/HackDayVault  (indexed clips + embeddings on disk)
 ```
@@ -88,7 +87,7 @@ Related Mac dirs **outside** this repo:
 
 | Path | Role |
 | --- | --- |
-| `~/code/hackday-mlx` | MLX phase-swap server (E4B, EmbeddingGemma, Parakeet) |
+| `~/code/hackday-mlx` | MLX phase-swap server for E4B and EmbeddingGemma |
 | `~/HackDayVault` | Media vault + `vault_index_*.json` / `.npz` |
 | `~/code/hackday-elah-editor` | Older working copy (seed source). Prefer `~/code/projects/hackday-elah` going forward. |
 
@@ -104,7 +103,7 @@ Related Mac dirs **outside** this repo:
 | **Python 3.12+ + venv** | sense worker |
 | **uvicorn + FastAPI** | sense HTTP (`pip install -r sense/requirements.txt`) |
 | **uv** (optional) | Used under `~/code/hackday-mlx` for the MLX env |
-| **MLX + models** | Local Gemma E4B, EmbeddingGemma, Parakeet (see mlx README / `scripts/smoke_models.py`) |
+| **MLX + models** | Local Gemma E4B and EmbeddingGemma (see mlx README / `scripts/smoke_models.py`) |
 | **Chromium / Chrome** | Preview + export (Firefox can preview; export prefers Chromium) |
 | **ffmpeg** (helpful) | Vault thumbs / offline checks; not required for every command path |
 | **gcloud CLI** | Vertex Application Default Credentials (`gcloud auth application-default login`) |
@@ -130,7 +129,6 @@ Related Mac dirs **outside** this repo:
 | `gemma-4-26b-a4b-it-maas` | Vertex | Planner fallback |
 | `unsloth/gemma-4-E4B-it-UD-MLX-4bit` (local) | MLX :8787 | Last-resort planner |
 | `mlx-community/embeddinggemma-2-8bit` | MLX | Search / similar embeddings |
-| `mlx-community/parakeet-tdt-0.6b-v3` | MLX | Transcription |
 
 ### Editor dependency
 
@@ -176,7 +174,7 @@ npm install
 npm run dev    # http://127.0.0.1:43123
 ```
 
-MLX (separate terminal, from `~/code/hackday-mlx`): start the phase-swap server so `:8787` answers chat, embed, and transcribe. Smoke: `scripts/smoke_models.py`.
+From `~/code/hackday-mlx` in a separate terminal, start the phase-swap server for chat and embeddings on `:8787`. Run `scripts/smoke_models.py` to check the service.
 
 Useful toggles:
 

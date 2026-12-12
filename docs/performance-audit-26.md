@@ -25,7 +25,7 @@ or lower memory use. The main remaining scaling risk at the time of the audit
 was unbounded media loading.
 
 `git pull --ff-only origin main` completed before work began. The baseline is
-`8fdf4ad`, which includes the split-selection and microphone changes from #25.
+`8fdf4ad`, which includes the changes from #25.
 The candidate changes only `src/App.tsx` and `src/MediaPanel.tsx`: stable import,
 placement and preparation callbacks let `React.memo` skip the media panel when
 only command text, status or selection changes. No planner or operation code

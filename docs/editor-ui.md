@@ -6,8 +6,8 @@ The previous layout had disconnected controls, horizontally scrolling media
 cards and menus positioned using estimated dimensions. The revised layout
 groups imports in the library, export in the application bar, playback below
 Preview, and history/zoom controls above the timeline. Empty and loading states
-use the same typography and surfaces. The command field remains the only agent
-input.
+use the same typography and surfaces. Type commands in the field below the
+timeline and press Enter to submit.
 
 ![Editor with multiple selected clips](screenshots/editor-selection.png)
 

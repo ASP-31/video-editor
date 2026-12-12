@@ -1,6 +1,6 @@
 # Sense
 
-Local FastAPI worker for the editor. It searches the vault, pulls a frame, asks Parakeet for a transcript, and runs one tool loop against DigitalOcean, Gemini, Vertex, or a local Gemma. The browser never holds cloud credentials.
+Sense is the editor's local FastAPI worker. It handles typed commands, searches the vault, extracts media frames, and runs a tool loop against DigitalOcean, Gemini, Vertex, or a local Gemma. Sense holds the cloud credentials.
 
 Default bind: `127.0.0.1:8765`. Vite proxies `/api` to that port.
 
@@ -43,11 +43,21 @@ Vertex uses Application Default Credentials. On the Mac:
 gcloud auth application-default login
 ```
 
-The credential file is `~/.config/gcloud/application_default_credentials.json`. If you keep it somewhere else, set `GOOGLE_APPLICATION_CREDENTIALS` to that file. Restart the worker after login. `SENSE_GEMINI=0` skips the Gemini API. `SENSE_VERTEX=0` skips Vertex.
+The credential file is `~/.config/gcloud/application_default_credentials.json`. If you keep it somewhere else, set `GOOGLE_APPLICATION_CREDENTIALS` to that file. Restart the worker after login. `SENSE_VERTEX=0` skips Vertex.
+
+## Gemini API
+
+Set `GEMINI_API_KEY` in the Sense environment. Sense also accepts `GOOGLE_API_KEY` or `SENSE_GEMINI_API_KEY`, in that order after `GEMINI_API_KEY`. `GEMINI_MODEL` overrides the default `gemini-3.5-flash-lite`. Set `SENSE_DO=0` to give Gemini priority or `SENSE_GEMINI=0` to skip it.
+
+Sense uses HTTPX to call `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` with the API key in the `x-goog-api-key` header. The request includes the typed command, project context, and function declarations for the planner tools. Sense executes the requested tools and can return results, such as an extracted image, to Gemini in the next turn. For `apply_ops`, Sense validates the edits and returns them to the browser as `ops` and `ops_label`.
+
+For Find Similar, the active planner can produce a short description from library metadata and an available image or video frame. The MLX worker supplies EmbeddingGemma vectors, and Sense ranks the vault matches.
+
+Command responses report `planner: "gemini"` when Gemini handles the request. On HTTP 402, 429, or 503, the command planner tries Vertex if configured, then local Gemma E4B as available. `GET /health` reports `gemini_configured` and `gemini_model` and omits the API key. These fields report Sense configuration. A command request exercises the configured provider.
 
 ## Models
 
-Sense calls the external model worker over HTTP for EmbeddingGemma, Parakeet, and Gemma E4B. The macOS example uses a checkout at `~/code/hackday-mlx`. You can set `SENSE_MLX_URL` to a compatible service. Media embedding and transcription endpoints need access to the vault file at the path Sense sends. Text embeddings and local E4B chat use HTTP request data directly.
+Sense calls the external model worker over HTTP. The macOS example uses a checkout at `~/code/hackday-mlx`. You can set `SENSE_MLX_URL` to a compatible service. Media embedding requires access to the vault file at the path Sense sends. Text embeddings and local E4B chat use HTTP request data directly.
 
 Planner order when each hop is configured: DigitalOcean Inference (`DO_MODEL_KEY`, model `SENSE_DO_MODEL`, default `gemma-4-31B-it`) → Gemini API → Vertex MaaS → local E4B. DigitalOcean uses OpenAI chat completions at `SENSE_DO_URL` (default `https://inference.do-ai.run/v1/chat/completions`) with the same tool list. `SENSE_DO=0` skips it. HTTP 401, 402, 403, 429, and 503 fall through. `GET /health` includes `do_configured` and `do_model` and never returns the key. Put `DO_MODEL_KEY` in gitignored `.do.env`.
 
@@ -55,14 +65,19 @@ Planner order when each hop is configured: DigitalOcean Inference (`DO_MODEL_KEY
 | --- | --- | --- |
 | `SENSE_MLX_EMBED_URL` | `$SENSE_MLX_URL/v1/embeddings` | `{"model":"embeddinggemma","input":"text"}` |
 | `SENSE_MLX_MEDIA_EMBED_URL` | `$SENSE_MLX_URL/v1/media/embed` | `{"model":"embeddinggemma","path":"...","modality":"video"}` |
-| `SENSE_MLX_TRANSCRIBE_URL` | `$SENSE_MLX_URL/v1/audio/transcriptions` | `{"model":"parakeet","path":"...","start_s":0,"end_s":1}` |
 | `SENSE_E4B_URL` | `$SENSE_MLX_URL/v1/chat/completions` | OpenAI chat completions with the same tool list |
 
-Embedding responses may be `{"data":[{"embedding":[...]}]}` or `{"embedding":[...]}`. Transcription responses may be `{"text":"..."}` or `{"transcript":"..."}`.
+Embedding responses may be `{"data":[{"embedding":[...]}]}` or `{"embedding":[...]}`.
 
 If those routes differ in the MLX repo, point the env vars at the real ones. A missing route is reported as the model not loaded. Search then matches names and says so. The planner does not invent timeline ops when DigitalOcean, Gemini, Vertex, and the local model are all down.
 
 `GET /health` includes `npz_keys` and `npz_error` when a `vault_index_*.npz` file is present but the arrays are not `ids` plus `embeddings` (also accepted: `vault_ids`, `names`, `vectors`, `emb`, `X`).
+
+### Optional vault-file analysis
+
+The internal `transcribe` tool can use Parakeet to analyze an existing audio or video file on disk. Sense can pass the resulting text to the planner while processing a typed command or use it as a hint when describing an audio clip for Find Similar.
+
+`SENSE_MLX_TRANSCRIBE_URL` defaults to `$SENSE_MLX_URL/v1/audio/transcriptions`. The service receives `{"model":"parakeet","path":"...","start_s":0,"end_s":1}` and returns `{"text":"..."}` or `{"transcript":"..."}`. The service must be able to read the file at the supplied path.
 
 ## Vault
 
@@ -78,9 +93,9 @@ When the vault folder is missing or empty, search can still return `public/sampl
 
 - `GET /health`
 - `GET /library`
-- `POST /v1/command` with `command`, `timeline`, and `library`
+- `POST /v1/command` with `command`, `timeline`, `library`, and optional `selected_clip_ids` and `playhead_s`
 - `POST /similar` with `vault_id`, `timeline`, and `library`
 - `POST /search` with `query` and `library`
 - `GET /media?id=` and `GET /thumb?id=` for vault files only
 
-`apply_ops` is returned to the browser. This process has no TimelineEngine.
+The browser applies the returned `ops` to its timeline as one undoable step.
