@@ -2,6 +2,8 @@
 
 Frame Flow is a browser video editor with a media library, timeline, and command field for search and edits.
 
+See the [prompt reference](#prompt-reference) for examples of every supported edit.
+
 Search, similar, frame grabs, and transcripts run in the sense worker. The planner tries DigitalOcean Gemma, then Gemini 3.5 Flash-Lite through the Gemini API, then Vertex MaaS, then local Gemma E4B. Timeline edits come back as `ops`. The host applies them with `applyOps` into `TimelineEngine`. See [AGENTS.md](AGENTS.md) for the contract.
 
 ## Run
@@ -140,16 +142,81 @@ checks the stage, Preview geometry, real exported MP4 dimensions, agent sizes,
 undo, redo and mobile layout. Omit `CHROME_PATH` when Playwright Chromium is
 installed.
 
-## Titles, transitions and keys
+## Prompt reference
 
-Use commands such as `add title Hello at the start for 2 seconds`,
-`change the title to Welcome and make it 3 seconds`, or `remove the title`.
-Titles use T1 and support content, timing, position, font size, text color and
-background. Each command is one undo step. A planner must be available.
+Type a prompt in the command box and press **Enter**. Timeline edits require a configured planner such as Gemini. Replace filenames, title text, and times in the examples with values from your project.
 
-For two adjacent video clips on the same track, ask `crossfade the first two
-clips for 0.5 seconds`. Omitting duration uses 0.5 seconds, rounded to Elah's
-even frame count. Clip timing stays unchanged; cuts remain hard until requested.
+Select a clip on the **timeline** before saying “this clip.” If you select several clips, “first selected” and “second selected” refer to the order you selected them. “Here” means the playhead. Split, placement, and move times use seconds on the project timeline. Source in-points use seconds into the original file. Animation times count from the start of the clip. Each batch of edits is one undo step.
+
+### Find and place media
+
+| Action | Example prompt |
+| --- | --- |
+| Find a video by filename | `Find the video named beach.mp4.` |
+| Find an audio file by filename | `Find the audio file named bed.m4a.` |
+| Find an image by filename | `Find the image named sunset.jpg.` |
+| Search by subject | `Find video footage of waves breaking on a beach.` |
+| Find related media | `Find media similar to beach.mp4.` |
+| Find and place a video | `Find beach.mp4 and place its first 3 seconds at 0 seconds on V1.` |
+| Place an excerpt from a source | `Place beach.mp4 on V2 at timeline second 5, starting at source second 2, for 3 seconds.` |
+| Add an audio bed | `Find bed.m4a and place it on A1 at the start for 5 seconds.` |
+
+Use files that exist in your configured media vault or are already available to the planner. Ranking by similarity uses a compatible embedding service and a vault index. Filename search works without embeddings. **Find similar** also appears in the context menu for a vault clip. Place still images by clicking or dragging them from the Media panel.
+
+### Cut, arrange, and mix clips
+
+| Action | Example prompt |
+| --- | --- |
+| Shorten a clip | `Trim the selected clip to 3 seconds.` |
+| Change the source in-point | `Trim the selected clip to use seconds 2 through 5 of the source, keeping its timeline position.` |
+| Split at an exact time | `Split the selected clip at timeline second 5.` |
+| Split at the playhead | `Split this clip here.` |
+| Keep one side of a split | `Split the selected clip at the playhead and delete the right half.` |
+| Move a clip on its track | `Move beach.mp4 to timeline second 10.` |
+| Move a clip to another track | `Move beach.mp4 to V2 at timeline second 4.` |
+| Remove a clip | `Remove the selected clip from the timeline.` |
+| Set clip volume | `Set the volume of bed.m4a on A1 to 40 percent.` |
+| Mute or restore clip volume | `Mute the audio on beach.mp4.` or `Set the volume of beach.mp4 to 100 percent.` |
+| Crossfade two clips | `Crossfade beach.mp4 into sunset.mp4 over 0.5 seconds.` |
+| Edit several selected clips | `Rotate the first selected clip 90 degrees clockwise and trim the second selected clip to 2 seconds.` |
+
+Trim and placement stay within the source file. Move clips into open space on a compatible, unlocked track. Crossfades need two adjacent video clips on the same track. The default crossfade lasts 0.5 seconds, rounded to an even number of frames. Adding a crossfade preserves the clips' start and end times.
+
+### Rotate, zoom, position, and animate
+
+| Action | Example prompt |
+| --- | --- |
+| Set a rotation angle | `Set the selected clip's rotation to 90 degrees clockwise.` |
+| Set a zoom level | `Set the selected clip's zoom to 150 percent.` |
+| Set the position | `Put the selected clip in the center of the frame.` |
+| Apply the same setting to several clips | `Rotate all selected clips 90 degrees clockwise.` |
+| Split and edit both halves | `Split the selected clip in the middle and rotate both halves to 30 degrees clockwise.` |
+| Animate rotation | `Animate the selected clip from 0 to 90 degrees clockwise over its first 3 seconds.` |
+| Animate zoom | `Zoom the selected clip from 100 percent to 150 percent over its first 3 seconds.` |
+| Animate horizontal position | `Pan the selected clip horizontally from x 0.25 to x 0.75 over 3 seconds.` |
+| Animate vertical position | `Move the selected clip vertically from y 0.75 to y 0.25 over 3 seconds.` |
+| Fade a clip in or out | `Animate opacity from 0 to 100 percent over the first second of this clip.` or `Animate opacity from 100 percent to 0 over 2 seconds.` |
+| Use several keyframes | `Set this clip's zoom to 100 percent at its start, 150 percent at 2 seconds, then 100 percent at 4 seconds.` |
+| Extend an existing animation | `Extend the selected clip's rotation animation to 8 seconds.` |
+
+Rotation uses absolute clockwise angles. Position values run from 0 to 1 from left to right and top to bottom. Static rotation, zoom, and position apply to the selected clip for its duration. For an edit confined to timeline seconds 5 through 8, split at 5 and 8 seconds, click just the middle segment, then prompt `Set the selected clip's zoom to 150 percent.`
+
+### Titles, captions, and project format
+
+| Action | Example prompt |
+| --- | --- |
+| Add a title | `Add a title that says Welcome at the start for 3 seconds.` |
+| Add a caption with supplied text | `Add the caption Meet me at the beach at timeline second 5 for 2 seconds.` |
+| Update title text and timing | `Change the title Welcome to Summer Trip, start it at 1 second, and make it last 4 seconds.` |
+| Style and position a title | `Make the Summer Trip title white at 64 pixels, with a black background at 60 percent opacity, centered near the bottom.` |
+| Animate a new title | `Add a title that says Hello at the start for 4 seconds and zoom it from 100 to 150 percent over those 4 seconds.` |
+| Remove a title | `Remove the Summer Trip title.` |
+| Change the project aspect ratio | `Set the project to vertical 9:16.` Other presets are `16:9`, `1:1`, and `4:5`. |
+| Set custom project dimensions | `Set the project size to 1600 by 900 pixels.` |
+
+Titles and captions are timed text overlays on T1. Supply the text you want to see. Use the editor's **Undo**, **Redo**, and **Export** controls for those actions.
+
+## Keyboard shortcuts
 
 With Preview or Timeline focused: Space toggles playback; J/L or Left/Right
 step one frame; Shift with those keys steps one second; Delete/Backspace removes
@@ -217,6 +284,7 @@ Seconds in, frames at the edge: `Math.round(seconds * fps)`. Track names are V1,
 | `update_text` | flat content/style fields and optional start/duration |
 | `crossfade` | `addTransition({ kind: 'fade' })` between adjacent video clips |
 | `set_transform` | `setClipRotation` with absolute degrees, stored as radians |
+| `set_motion` | `setClipMotion` with keyframes for rotation, scale, x, y, or opacity |
 
 `clip_id` is a host alias so later ops can name a clip created in the same batch. `vault_id` must already be on the timeline or returned by search or similar. `set_transform` `rotation` is degrees clockwise. The host converts it to radians and applies it in the same undo step. Elah stores `transform.rotation` in radians.
 
