@@ -3,7 +3,7 @@ export interface SplitPair {
   readonly rightId: string
 }
 
-const SPLIT_FOLLOW_OPS = new Set(['trim', 'set_transform', 'set_motion', 'remove'])
+const SPLIT_FOLLOW_OPS = new Set(['trim', 'set_transform', 'set_motion', 'set_effects', 'remove'])
 
 /** Copies name engine ids so remember() cannot point the parent alias at the right half. */
 export function opsForSplitParents<T extends { op: string; clip_id?: string }>(

@@ -1,4 +1,6 @@
 import type { MotionProperty } from './motion.ts'
+import type { VisualEffects } from './visualEffects.ts'
+import type { ClipRange } from './clipRange.ts'
 
 export const FPS = 30
 
@@ -9,7 +11,7 @@ export type TrackAlias = (typeof TRACK_ALIASES)[number]
  * Seconds-based ops. The host converts every time with Math.round(seconds * fps)
  * before it calls TimelineEngine. `clip_id` is a host alias, not an engine id.
  */
-export type Op =
+export type Op = { range?: ClipRange } & (
   | { op: 'crossfade'; from_clip_id: string; to_clip_id: string; duration_s?: number }
   | { op: 'set_stage'; width: number; height: number }
   | {
@@ -59,6 +61,7 @@ export type Op =
     }
   | { op: 'remove'; clip_id: string }
   | { op: 'set_volume'; clip_id: string; volume: number }
+  | { op: 'set_effects'; clip_id: string; effects: VisualEffects | null }
   | {
       op: 'set_transform'
       clip_id: string
@@ -86,6 +89,7 @@ export type Op =
       background?: string
       background_opacity?: number
     }
+)
 
 export interface TimelineClipSnapshot {
   id: string
@@ -103,6 +107,7 @@ export interface TimelineClipSnapshot {
   content?: string
   vault_id?: string
   motion?: Partial<Record<MotionProperty, { t_s: number; value: number }[]>>
+  effects?: VisualEffects
 }
 
 export interface TimelineTrackSnapshot {

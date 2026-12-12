@@ -20,6 +20,7 @@ export interface MotionTransform {
 }
 
 interface MotionClip {
+  id?: string
   startFrame: number
   opacity?: number
   transform?: MotionTransform
@@ -123,6 +124,24 @@ export function sampleTrack(keys: readonly MotionKey[], time: number): number {
     return left.value + (right.value - left.value) * portion
   }
   return last.value
+}
+
+export function sliceMotionKeys(keys: readonly MotionKey[], start: number, end: number): MotionKey[] {
+  return [
+    { t: 0, value: sampleTrack(keys, start) },
+    ...keys.filter(({ t }) => t > start && t < end).map(({ t, value }) => ({ t: t - start, value })),
+    { t: end - start, value: sampleTrack(keys, end) },
+  ]
+}
+
+export function sliceHostMotion(clip: object, start: number, end: number): HostMotion | null {
+  const motion = readHostMotion(clip)
+  if (!motion) return null
+  for (const property of MOTION_PROPERTIES) {
+    const keys = motion[property]
+    if (keys) motion[property] = sliceMotionKeys(keys, start, end)
+  }
+  return motion
 }
 
 export function projectAtFrame<T extends MotionProject>(frame: number, project: T): T {

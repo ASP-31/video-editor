@@ -1,13 +1,16 @@
 import {
+  selectionStore,
   type Clip,
   type TimelineEngine,
   type Transform,
 } from '@elah/editor'
 import { importLibraryMedia } from './media.ts'
 import { getLibraryAsset, vaultIdForSrc } from './library.ts'
-import { clearedMotionPatch, motionForSnapshot, type HostMotion } from './motion.ts'
+import { clearedMotionPatch, motionForSnapshot, sliceHostMotion, sliceMotionKeys, type HostMotion } from './motion.ts'
 import { measureClipForRotation, setClipMotion, setClipTransform, widenImageSource, wrapDegrees } from './rotate.ts'
 import { opsForSplitParents, type SplitPair } from './splitFollow.ts'
+import { mergeVisualEffects, parseVisualEffects, readVisualEffects } from './visualEffects.ts'
+import { parseClipRange, RANGE_OPS } from './clipRange.ts'
 import {
   frameCountToSeconds,
   secondsToFrameCount,
@@ -41,6 +44,12 @@ interface ClipBinding {
 }
 
 type ClipSize = { width: number; height: number }
+
+interface ClipSegmentGroup {
+  startFrame: number
+  ids: string[]
+  size?: ClipSize
+}
 
 const EMPTY_ROTATION_SIZES: ReadonlyMap<string, ClipSize> = new Map()
 
@@ -89,11 +98,19 @@ export function applyListedOps(
   rotationSizes: ReadonlyMap<string, ClipSize> = EMPTY_ROTATION_SIZES,
 ): void {
   const splitPairs = new Map<string, SplitPair>()
+  const scopedGroups = new Map<string, ClipSegmentGroup>()
+  const scopedSelection = new Set<string>()
   const run = () => {
     ops.forEach((op, index) => {
       try {
         for (const target of opsForSplitParents(op, splitPairs)) {
-          applyOne(engine, target, assets, rotationSizes, splitPairs)
+          if (target.range) {
+            for (const id of applyToRange(engine, target, assets, rotationSizes, splitPairs, scopedGroups)) {
+              scopedSelection.add(id)
+            }
+          } else {
+            applyOne(engine, target, assets, rotationSizes, splitPairs)
+          }
         }
       } catch (error) {
         if (error instanceof ApplyOpsError) throw error
@@ -105,9 +122,137 @@ export function applyListedOps(
 
   if (label === undefined) {
     run()
-    return
+  } else {
+    const hasRange = ops.some((op) => op.range)
+    const previousAliases = hasRange ? new Map(aliases) : undefined
+    const previousVaults = hasRange ? new Map(vaultByClipId) : undefined
+    try {
+      engine.batch(run, label)
+    } catch (error) {
+      if (previousAliases && previousVaults) {
+        aliases.clear()
+        for (const [alias, binding] of previousAliases) aliases.set(alias, binding)
+        vaultByClipId.clear()
+        for (const [id, vaultId] of previousVaults) vaultByClipId.set(id, vaultId)
+      }
+      throw error
+    }
   }
-  engine.batch(run, label)
+  if (scopedSelection.size) {
+    // Override the regular split selection so the edited section is selected.
+    queueMicrotask(() => selectionStore.getState().selectClips([...scopedSelection].filter((id) => engine.findClip(id))))
+  }
+}
+
+function applyToRange(
+  engine: TimelineEngine,
+  op: Op,
+  assets: ReadonlyMap<string, ResolvedAsset>,
+  rotationSizes: ReadonlyMap<string, ClipSize>,
+  splitPairs: Map<string, SplitPair>,
+  groups: Map<string, ClipSegmentGroup>,
+): string[] {
+  if (!RANGE_OPS.has(op.op) || !('clip_id' in op) || !op.clip_id) {
+    throw new Error(`${op.op} has its own timing controls.`)
+  }
+  const { clip_id: clipId, range: rawRange, ...edit } = op
+  const range = parseClipRange(rawRange)
+  let group = groups.get(clipId)
+  if (!group) {
+    const ref = resolveClip(engine, clipId)
+    group = groups.get(ref.id)
+    if (!group) {
+      group = {
+        startFrame: mustClip(engine, ref.id).startFrame,
+        ids: [ref.id],
+        size: sizeForSplitHalf(ref.id, rotationSizes, splitPairs),
+      }
+      groups.set(ref.id, group)
+    }
+    groups.set(clipId, group)
+  }
+  const fps = engine.getProject().fps
+  const origin = range.basis === 'clip' ? group.startFrame : 0
+  const rangeStart = origin + secondsToFrameCount(range.start_s, fps)
+  const rangeEnd = origin + secondsToFrameCount(range.end_s, fps)
+  const matched: { id: string; start: number; end: number }[] = []
+  const nextIds: string[] = []
+  for (const id of group.ids) {
+    const found = engine.findClip(id)
+    if (!found) continue
+    const { clip, trackId } = found
+    const clipEnd = clip.startFrame + clip.durationFrames
+    const start = Math.max(rangeStart, clip.startFrame)
+    const end = Math.min(rangeEnd, clipEnd)
+    if (start >= end) {
+      nextIds.push(id)
+      continue
+    }
+    if (clip.locked || engine.isTrackLocked(trackId)) throw new Error('The clip is locked.')
+    let targetId = id
+    if (start > clip.startFrame) {
+      nextIds.push(id)
+      targetId = splitRangeBoundary(engine, id, trackId, start)
+    }
+    nextIds.push(targetId)
+    if (end < clipEnd) nextIds.push(splitRangeBoundary(engine, targetId, trackId, end))
+    matched.push({ id: targetId, start, end })
+  }
+  group.ids = nextIds
+  if (!matched.length) throw new Error('The requested edit range does not overlap the clip.')
+
+  matched.sort((left, right) => left.start - right.start)
+  const firstStart = matched[0].start
+  if (edit.op === 'move' && secondsToFrameCount(edit.start_s, fps) > firstStart) matched.reverse()
+  const motion = edit.op === 'set_motion'
+    ? edit.keys.map(({ t_s, value }) => ({ t: t_s, value })).sort((a, b) => a.t - b.t)
+    : null
+  for (const { id, start, end } of matched) {
+    let target: Op = { ...edit, clip_id: id }
+    if (edit.op === 'move') {
+      target = { ...edit, clip_id: id, start_s: edit.start_s + (start - firstStart) / fps }
+    } else if (edit.op === 'set_motion' && motion) {
+      target = {
+        ...edit, clip_id: id,
+        keys: sliceMotionKeys(motion, (start - firstStart) / fps, (end - firstStart) / fps)
+          .map(({ t, value }) => ({ t_s: t, value })),
+      }
+    }
+    const sizes = group.size && target.op === 'set_transform' ? new Map([[id, group.size]]) : rotationSizes
+    applyOne(engine, target, assets, sizes, splitPairs)
+  }
+  return matched.map(({ id }) => id)
+}
+
+function splitRangeBoundary(engine: TimelineEngine, id: string, trackId: string, frame: number): string {
+  const clip = mustClip(engine, id)
+  const outgoing = engine.getProject().transitions.filter((transition) => transition.fromClipId === id)
+  const pair = engine.splitClip(id, trackId, frame)
+  if (!pair) throw new Error('Could not isolate the requested clip range.')
+  const [leftId, rightId] = pair
+  const vaultId = vaultIdForClip(engine, leftId)
+  if (vaultId) vaultByClipId.set(rightId, vaultId)
+  const fps = engine.getProject().fps
+  const offset = (frame - clip.startFrame) / fps
+  const duration = clip.durationFrames / fps
+  for (const [segmentId, from, to] of [[leftId, 0, offset], [rightId, offset, duration]] as const) {
+    const hostMotion = sliceHostMotion(clip, from, to)
+    // The fragments still share the same source. Preserve its bounds for trimming and crossfades.
+    const updates = { sourceDurationFrames: clip.sourceDurationFrames, ...(hostMotion ? { hostMotion } : {}) }
+    engine.updateClip(segmentId, trackId, updates)
+  }
+  for (const transition of outgoing) {
+    if (engine.getProject().transitions.some(({ id: transitionId }) => transitionId === transition.id)) {
+      engine.removeTransition(transition.id)
+    }
+    const next = mustClip(engine, transition.toClipId)
+    engine.addTransition({
+      ...transition,
+      fromClipId: rightId,
+      offsetFrames: transition.startFrame - next.startFrame + transition.durationFrames / 2,
+    })
+  }
+  return rightId
 }
 
 export function getTimeline(engine: TimelineEngine): TimelineSnapshot {
@@ -424,6 +569,18 @@ function applyOne(
       remember(op.clip_id, { id: ref.id, trackId: moved.trackId })
       return
     }
+    case 'set_effects': {
+      const ref = resolveClip(engine, op.clip_id)
+      const clip = mustClip(engine, ref.id)
+      if (clip.type !== 'video' && clip.type !== 'image') {
+        throw new Error('Blur, glow, and color grading apply to video and image clips.')
+      }
+      if (engine.isTrackLocked(ref.trackId) || clip.locked) throw new Error('The clip is locked.')
+      const patch = parseVisualEffects(op.effects)
+      const updates = { hostEffects: mergeVisualEffects(clip, patch) }
+      engine.updateClip(ref.id, ref.trackId, updates as Partial<Clip>)
+      return
+    }
     case 'set_transform': {
       const ref = resolveClip(engine, op.clip_id)
       setClipTransform(
@@ -685,6 +842,7 @@ function aliasFor(clipId: string): string | null {
 function clipSnapshot(clip: Clip, fps: number): TimelineSnapshot['tracks'][number]['clips'][number] {
   const vaultId = vaultByClipId.get(clip.id)
   const motion = motionForSnapshot(clip)
+  const effects = readVisualEffects(clip)
   return {
     id: clip.id,
     alias: aliasFor(clip.id),
@@ -701,5 +859,6 @@ function clipSnapshot(clip: Clip, fps: number): TimelineSnapshot['tracks'][numbe
     ...(clip.type === 'text' ? { content: clip.content ?? '' } : {}),
     ...(vaultId ? { vault_id: vaultId } : {}),
     ...(motion ? { motion } : {}),
+    ...(effects ? { effects } : {}),
   }
 }

@@ -2,6 +2,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
 import { defineConfig, normalizePath, type Plugin } from 'vite'
+import { visualEffectsPlugin } from './vite.visual-effects.ts'
 
 const root = path.dirname(fileURLToPath(import.meta.url))
 const motionHook = normalizePath(path.join(root, 'src/host/resolveTimelineHook.ts'))
@@ -29,10 +30,10 @@ function hostMotionPlugin(): Plugin {
 // Both settings below are required for @elah/editor. The export pipeline runs
 // in a module worker, and Vite's pre-bundle step rewrites the worker URL.
 export default defineConfig({
-  plugins: [hostMotionPlugin(), react()],
+  plugins: [hostMotionPlugin(), visualEffectsPlugin(root), react()],
   worker: {
     format: 'es',
-    plugins: () => [hostMotionPlugin()],
+    plugins: () => [hostMotionPlugin(), visualEffectsPlugin(root)],
   },
   optimizeDeps: {
     // elah + mediabunny stay unbundled (worker / WebCodecs). lucide-react must be

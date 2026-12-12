@@ -148,6 +148,18 @@ Type a prompt in the command box and press **Enter**. Timeline edits require a c
 
 Select a clip on the **timeline** before saying “this clip.” If you select several clips, “first selected” and “second selected” refer to the order you selected them. “Here” means the playhead. Split, placement, and move times use seconds on the project timeline. Source in-points use seconds into the original file. Animation times count from the start of the clip. Each batch of edits is one undo step.
 
+### Edit only part of a clip
+
+| Timing | Example prompt |
+| --- | --- |
+| From the clip start | `Apply a 12-pixel blur to this clip for 5 seconds.` |
+| Between timeline times | `Rotate this clip 90 degrees clockwise from 5 to 8 seconds on the timeline.` |
+| From the playhead | `Mute this clip from the playhead for 3 seconds.` |
+| Remove a section | `Delete the part of this clip from 5 to 8 seconds.` |
+| Combine timed edits | `Zoom this clip to 150 percent and add 45 percent glow for the first 3 seconds.` |
+
+The editor automatically splits at the range boundaries and applies the edit to the matching section. The split and edit undo together. A range can limit rotation, zoom, position, animation, visual effects, clip volume, title changes, moves, and removals. Titles and media placement also accept their own duration, and `Trim this clip to 5 seconds` shortens the clip to that length.
+
 ### Find and place media
 
 | Action | Example prompt |
@@ -199,7 +211,20 @@ Trim and placement stay within the source file. Move clips into open space on a 
 | Use several keyframes | `Set this clip's zoom to 100 percent at its start, 150 percent at 2 seconds, then 100 percent at 4 seconds.` |
 | Extend an existing animation | `Extend the selected clip's rotation animation to 8 seconds.` |
 
-Rotation uses absolute clockwise angles. Position values run from 0 to 1 from left to right and top to bottom. Static rotation, zoom, and position apply to the selected clip for its duration. For an edit confined to timeline seconds 5 through 8, split at 5 and 8 seconds, click just the middle segment, then prompt `Set the selected clip's zoom to 150 percent.`
+Rotation uses absolute clockwise angles. Position values run from 0 to 1 from left to right and top to bottom. Use a time range to limit a transform, such as `Set this clip's zoom to 150 percent from 5 to 8 seconds on the timeline.`
+
+### Blur, glow, and color grading
+
+| Action | Example prompt |
+| --- | --- |
+| Soften the picture | `Apply a 12-pixel blur to the selected clip.` |
+| Bloom around bright areas | `Add 45 percent glow to the selected clip.` |
+| Adjust the color grade | `Give the selected clip a warm cinematic grade with slightly more contrast and less saturation.` |
+| Make a clip monochrome | `Set the selected clip's saturation to zero.` |
+| Remove one effect | `Remove the blur from the selected clip.` |
+| Reset the clip | `Clear all visual effects from the selected clip.` |
+
+These effects apply to video and image clips in Preview and MP4 export. Include a time range to affect only that section. Blur ranges from 0 to 64 pixels relative to a 720-pixel short edge. Brightness, contrast, saturation, and warmth can be adjusted independently.
 
 ### Titles, captions, and project format
 
@@ -285,6 +310,7 @@ Seconds in, frames at the edge: `Math.round(seconds * fps)`. Track names are V1,
 | `crossfade` | `addTransition({ kind: 'fade' })` between adjacent video clips |
 | `set_transform` | `setClipRotation` with absolute degrees, stored as radians |
 | `set_motion` | `setClipMotion` with keyframes for rotation, scale, x, y, or opacity |
+| `set_effects` | `updateClip` with blur, glow, and color grade settings |
 
 `clip_id` is a host alias so later ops can name a clip created in the same batch. `vault_id` must already be on the timeline or returned by search or similar. `set_transform` `rotation` is degrees clockwise. The host converts it to radians and applies it in the same undo step. Elah stores `transform.rotation` in radians.
 

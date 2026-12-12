@@ -2,6 +2,8 @@ import { assertMotionKeys, type MotionProperty } from '../host/motion.ts'
 import { registerAssets, type LibraryAsset, type LibraryKind } from '../host/library.ts'
 import { failureStatusLine, isFetchFailure } from '../host/statusLine.ts'
 import type { Op, TimelineSnapshot } from '../host/types.ts'
+import { parseVisualEffects } from '../host/visualEffects.ts'
+import { parseClipRange, RANGE_OPS } from '../host/clipRange.ts'
 
 export interface SenseHits {
   video: LibraryAsset[]
@@ -187,6 +189,7 @@ const OP_NAMES = new Set([
   'set_volume',
   'set_transform',
   'set_motion',
+  'set_effects',
   'update_text',
 ])
 
@@ -203,6 +206,13 @@ function coerceOp(raw: unknown, index: number): Op {
   if (typeof name !== 'string' || !OP_NAMES.has(name)) {
     throw new Error(`Op ${index} has an unknown type.`)
   }
+  const op = coerceKnownOp(name, row, index)
+  if (row.range === undefined) return op
+  if (!RANGE_OPS.has(name)) throw new Error(`${name} has its own timing controls.`)
+  return { ...op, range: parseClipRange(row.range) }
+}
+
+function coerceKnownOp(name: string, row: Record<string, unknown>, index: number): Op {
   switch (name) {
     case 'crossfade':
       return {
@@ -275,6 +285,8 @@ function coerceOp(raw: unknown, index: number): Op {
       return coerceTransform(row)
     case 'set_motion':
       return coerceMotion(row)
+    case 'set_effects':
+      return { op: 'set_effects', clip_id: requiredString(row, 'clip_id'), effects: parseVisualEffects(row.effects) }
     case 'update_text':
       return {
         op: 'update_text',

@@ -78,6 +78,10 @@ Text start_s must be non-negative and duration_s positive. x and y are normalize
 
 For a crossfade or dissolve, use crossfade with the two existing adjacent video clip ids, in timeline order, on the same video track. duration_s defaults to 0.5 seconds. Do not move or trim the clips to create an overlap. Keep hard cuts unless a transition is requested.
 
+For blur, glow or bloom, and color grading, call apply_ops with set_effects on the selected video or image. Example: {"op":"set_effects","clip_id":"...","effects":{"blur":12,"glow":0.45,"contrast":1.2,"warmth":0.35}}. Blur radius is 0 to 64 pixels relative to a 720-pixel short edge. Glow is 0 to 1. Brightness, contrast, and saturation are multipliers from 0 to 2, with 1 unchanged. Warmth is -1 (cool) to 1 (warm), with 0 neutral. For a warm cinematic grade use warmth 0.35, contrast 1.15, and saturation 0.85. Black and white uses saturation 0. Read current effects from the timeline when a request is relative. Omit values not requested so existing effects remain. Set blur or glow to 0 to remove it. To clear a color grade set brightness, contrast, and saturation to 1 and warmth to 0. To clear all visual effects send effects: null. Do not use search_vault for these edits.
+
+When an existing clip edit specifies a duration or time window, set range on every affected op. "Blur this clip for 5 seconds" is {"op":"set_effects","clip_id":"...","effects":{"blur":12},"range":{"basis":"clip","start_s":0,"end_s":5}}. "Rotate this clip 90 degrees from 5 to 8 seconds" is {"op":"set_transform","clip_id":"...","rotation":90,"range":{"basis":"timeline","start_s":5,"end_s":8}}. "Mute the first 3 seconds" uses set_volume with volume 0 and range basis clip from 0 to 3. The last N seconds of a clip use clip-relative start = clip duration minus N and end = clip duration. Range end is exclusive. The host isolates the range, so do not send separate split or trim operations for it. Apply ranges to set_transform, set_motion, set_effects, set_volume, update_text, move, remove, or a trim explicitly scoped to a section. Motion key times on a ranged edit start at the beginning of the affected section. For "trim this clip to N seconds" use duration_s on trim. Adding media or text and crossfades use their own duration fields. A split uses a single time and a stage size applies to the project.
+
 When the user asks to find footage, call search_vault and do not edit unless they also asked for an edit.
 
 The user does not see your prose. They see the library and the timeline."""
@@ -141,7 +145,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "apply_ops",
-        "description": "Queue timeline edits for the host as one undo step. Call this for trim, split, move, remove, set_volume, add_text, update_text, crossfade, set_transform, set_motion, and add_clip. set_transform rotation is degrees clockwise. set_transform scale replaces the clip scale. set_transform x and y are stage positions from 0 to 1. Larger, center, zoom, and rotate are set_transform, not new op names. A split that deletes one side also removes that split's right_id or left_id. set_motion animates rotation, scale, x, y, or opacity from one value to another. To extend an existing animation to N seconds, send set_motion with the same endpoints and duration_s N. Do not trim a still to lengthen an animation. Titles use add_text on T1. Never invent op names.",
+        "description": "Queue timeline edits for the host as one undo step. Call this for trim, split, move, remove, set_volume, add_text, update_text, crossfade, set_transform, set_motion, set_effects, and add_clip. set_transform rotation is degrees clockwise. set_transform scale replaces the clip scale. set_transform x and y are stage positions from 0 to 1. Larger, center, zoom, and rotate are set_transform, not new op names. A split that deletes one side also removes that split's right_id or left_id. set_motion animates rotation, scale, x, y, or opacity from one value to another. To extend an existing animation to N seconds, send set_motion with the same endpoints and duration_s N. Do not trim a still to lengthen an animation. set_effects applies blur, glow, or color grading to a video or image. Titles use add_text on T1. Never invent op names.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -479,6 +483,9 @@ def _compact_timeline(timeline: dict[str, Any]) -> dict[str, Any]:
             motion = clip.get("motion")
             if isinstance(motion, dict):
                 row["motion"] = motion
+            effects = clip.get("effects")
+            if isinstance(effects, dict):
+                row["effects"] = effects
             clips.append(row)
         tracks.append({"track": track.get("alias") or track.get("name"), "kind": track.get("kind"), "clips": clips})
     compact: dict[str, Any] = {"stage": timeline.get("stage"), "duration_s": timeline.get("duration_s"), "tracks": tracks}
@@ -1327,7 +1334,7 @@ class OpError(Exception):
 
 _KNOWN_OPS = frozenset({
     "crossfade", "set_stage", "add_clip", "add_text", "trim", "split", "move",
-    "remove", "set_volume", "set_transform", "set_motion", "update_text",
+    "remove", "set_volume", "set_transform", "set_motion", "set_effects", "update_text",
 })
 _SPLIT_ALIAS_COMPACT = frozenset({
     "cut", "splitclip", "cutclip",
@@ -1431,7 +1438,10 @@ def _prepare_model_ops(
     ops: list[object] = []
     for item in raw:
         if isinstance(item, dict):
-            ops.append(_alias_op(item, timeline, command, selected))
+            op = _alias_op(item, timeline, command, selected)
+            if "range" in item:
+                op = {**op, "range": item["range"]}
+            ops.append(op)
         else:
             ops.append(item)
     ops = _apply_layout_intent(ops, command, timeline, selected)
@@ -2125,7 +2135,60 @@ def validate_ops(
     prepared = _prepare_model_ops(raw, timeline or {}, command, playhead_s, selected or [])
     if len(prepared) > 40:
         raise OpError("Too many ops.")
-    return [_validate_op(op, allow) for op in prepared]
+    valid = [_validate_op(op, allow) for op in prepared]
+    shared_range = _prompt_edit_range(command, playhead_s) if all(
+        op["op"] in _RANGE_OPS and op["op"] != "trim" for op in valid
+    ) else None
+    for op, original in zip(valid, prepared):
+        if "range" in original:
+            if op["op"] not in _RANGE_OPS:
+                raise OpError(f"{op['op']} has its own timing controls.")
+            op["range"] = _validate_clip_range(original["range"])
+        elif shared_range:
+            op["range"] = shared_range
+    return valid
+
+
+_RANGE_OPS = frozenset({
+    "trim", "move", "remove", "set_volume", "set_transform", "set_motion", "set_effects", "update_text",
+})
+_SECONDS = r"(?:seconds?|secs?|s)\b"
+_TIME_WINDOW = re.compile(
+    rf"\b(?:from|between)\s+(\d+(?:\.\d+)?)\s*(?:{_SECONDS}\s*)?(?:to|and)\s+(\d+(?:\.\d+)?)\s*{_SECONDS}",
+    re.IGNORECASE,
+)
+_EDIT_DURATION = re.compile(
+    rf"\b(?:for\s+(?:the\s+first\s+)?|first\s+|over\s+)(\d+(?:\.\d+)?)\s*{_SECONDS}",
+    re.IGNORECASE,
+)
+
+
+def _prompt_edit_range(command: str, playhead_s: float | None) -> dict[str, str | float] | None:
+    """Keep a clear time limit if the model omits it from a simple edit."""
+    windows = _TIME_WINDOW.findall(command)
+    durations = _EDIT_DURATION.findall(command)
+    if len(windows) == 1 and not durations:
+        start, end = map(float, windows[0])
+        basis = "clip" if re.search(r"\b(?:into|of)\s+(?:the\s+)?clip\b", command, re.IGNORECASE) else "timeline"
+        return _validate_clip_range({"basis": basis, "start_s": start, "end_s": end})
+    if len(durations) == 1 and not windows:
+        duration = float(durations[0])
+        if playhead_s is not None and re.search(r"\b(?:here|(?:at|from)\s+the\s+playhead)\b", command, re.IGNORECASE):
+            return _validate_clip_range({"basis": "timeline", "start_s": playhead_s, "end_s": playhead_s + duration})
+        return _validate_clip_range({"basis": "clip", "start_s": 0, "end_s": duration})
+    return None
+
+
+def _validate_clip_range(raw: object) -> dict[str, str | float]:
+    if not isinstance(raw, dict):
+        raise OpError("An edit range needs a start and end.")
+    basis = raw.get("basis")
+    if basis not in ("clip", "timeline"):
+        raise OpError("An edit range must use clip or timeline time.")
+    start, end = _req_num(raw, "start_s"), _req_num(raw, "end_s")
+    if not 0 <= start < end:
+        raise OpError("An edit range must end after its non-negative start time.")
+    return {"basis": basis, "start_s": start, "end_s": end}
 
 
 def _validate_op(raw: object, allow: set[str]) -> dict[str, Any]:
@@ -2210,6 +2273,25 @@ def _validate_op(raw: object, allow: set[str]) -> dict[str, Any]:
             if key in op and not 0 <= op[key] <= 1:
                 raise OpError(f"{key} must be between 0 and 1.")
         return op
+    if name == "set_effects":
+        clip_id = _req_str(raw, "clip_id")
+        if "effects" not in raw:
+            raise OpError("set_effects needs effects, or null to clear them.")
+        effects = raw["effects"]
+        if effects is None:
+            return {"op": "set_effects", "clip_id": clip_id, "effects": None}
+        if not isinstance(effects, dict) or not effects:
+            raise OpError("Set at least one visual effect.")
+        validated: dict[str, float] = {}
+        for key in effects:
+            if key not in _VISUAL_EFFECT_RANGES:
+                raise OpError(f"Unknown visual effect: {key}.")
+            amount = _req_num(effects, key)
+            low, high = _VISUAL_EFFECT_RANGES[key]
+            if not low <= amount <= high:
+                raise OpError(f"{key} must be between {low} and {high}.")
+            validated[key] = amount
+        return {"op": "set_effects", "clip_id": clip_id, "effects": validated}
     if name == "set_motion":
         property_name = _req_str(raw, "property")
         if property_name == "zoom":
@@ -2285,15 +2367,32 @@ def _copy_optional(raw: dict[str, Any], op: dict[str, Any], numbers: tuple[str, 
 
 
 
+_VISUAL_EFFECT_RANGES = {
+    "blur": (0, 64),
+    "glow": (0, 1),
+    "brightness": (0, 2),
+    "contrast": (0, 2),
+    "saturation": (0, 2),
+    "warmth": (-1, 1),
+}
+
 _EDIT_TOKENS = (
     "trim", "cut", "split", "move", "remove", "delete", "rotate", "rotation", "volume",
     "mute", "text", "title", "caption", "subtitle", "export", "fade", "crossfade", "speed", "zoom", "scale",
     "pan", "opacity", "animate", "animation", "extend", "lengthen", "spin",
     "larger", "bigger", "smaller", "center", "centre", "flip",
+    "blur", "glow", "bloom", "grade", "grading", "effect", "effects", "brightness",
+    "contrast", "saturation", "warmth", "black and white",
 )
 _FIND_TOKENS = ("find", "search", "look for", "show me", "footage", "clip of", "video of")
-_SELECTION_OPS = frozenset({"trim", "set_transform", "set_motion", "remove", "split"})
-_PLACE_RE = re.compile(r"\b(?:place|put|drop|insert)\b|\badd\b(?!\s+(?:a\s+)?(?:title|text|caption|subtitle)s?\b)")
+_SELECTION_OPS = frozenset({"trim", "set_transform", "set_motion", "set_effects", "remove", "split"})
+_PLACE_RE = re.compile(
+    r"\b(?:place|put|drop|insert)\b"
+    r"|\badd\b(?!\s+(?:a\s+)?(?:"
+    r"(?:title|text|caption|subtitle)s?"
+    r"|(?:(?:soft|subtle|strong|gentle|heavy|light|gaussian|warm|cool|cinematic)\s+)*"
+    r"(?:blur|glow|bloom|visual effects?|colou?r grade))\b)"
+)
 
 
 def _has_token(text: str, token: str) -> bool:
@@ -2700,7 +2799,7 @@ def steer_extend_animation(
     then grows an image, or a video out-point that still fits in the file.
     """
     parsed = _parse_extend_animation(command)
-    if parsed is None:
+    if parsed is None or any("range" in op for op in ops):
         return ops
     kind, duration = parsed
     scoped = _ordinal_extend_ids(command, selected)

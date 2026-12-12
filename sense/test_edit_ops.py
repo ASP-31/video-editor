@@ -18,6 +18,22 @@ from sense.test_local_plan import beach_catalog, catalog, timeline
 
 
 class EditOpsTest(unittest.IsolatedAsyncioTestCase):
+    def test_duration_scopes_an_effect_when_the_model_omits_the_range(self):
+        ops = [{"op": "set_effects", "clip_id": "c1", "effects": {"blur": 12}}]
+        result = validate_ops(ops, set(), command="Apply a 12-pixel blur to this clip for 5 seconds.")
+        self.assertEqual(result[0]["range"], {"basis": "clip", "start_s": 0, "end_s": 5})
+
+    def test_model_range_survives_transform_normalization(self):
+        scope = {"basis": "timeline", "start_s": 5, "end_s": 8}
+        ops = [{"op": "set_transform", "clip_id": "c1", "rotation": 90, "range": scope}]
+        result = validate_ops(ops, set(), command="Rotate this clip from 5 to 8 seconds.")
+        self.assertEqual(result[0]["range"], scope)
+
+    def test_native_trim_duration_stays_a_trim(self):
+        ops = [{"op": "trim", "clip_id": "c1", "duration_s": 5}]
+        result = validate_ops(ops, set(), command="Trim the clip to 5 seconds.")
+        self.assertEqual(result, ops)
+
     async def test_title_commands_reach_host_without_media_search(self):
         ops = [
             {"op": "add_text", "clip_id": "title1", "content": "Hello", "track": "T1", "start_s": 0, "duration_s": 2},

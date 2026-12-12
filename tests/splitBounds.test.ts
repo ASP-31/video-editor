@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { TimelineEngine } from '@elah/editor'
-import { applyListedOps } from '../src/host/applyOps.ts'
+import { applyListedOps, getTimeline } from '../src/host/applyOps.ts'
 
 function engineWithClip(startFrame: number, durationFrames: number) {
   const engine = new TimelineEngine({ fps: 30, initialTracks: [{ name: 'V1', kind: 'video' }] })
@@ -79,4 +79,39 @@ test('a split far outside the clip names the clip range', () => {
     () => applyListedOps(engine, [{ op: 'split', clip_id: clipId, at_s: 20 }], new Map(), 'Split'),
     /outside clip/,
   )
+})
+
+test('range edits share the same segment, preserve its neighbors, and undo as one edit', () => {
+  const { engine, clipId } = engineWithClip(60, 360)
+  const range = { basis: 'timeline', start_s: 5, end_s: 8 } as const
+  applyListedOps(engine, [
+    { op: 'set_effects', clip_id: clipId, effects: { blur: 12 }, range },
+    { op: 'set_transform', clip_id: clipId, rotation: 90, range },
+    { op: 'set_volume', clip_id: clipId, volume: 0, range },
+  ], new Map(), 'Edit range')
+  const [before, edited, after] = getTimeline(engine).tracks[0].clips
+  assert.deepEqual([before, edited, after].map((clip) => [clip.start_s, clip.duration_s, clip.in_s]), [
+    [2, 3, 0], [5, 3, 3], [8, 6, 6],
+  ])
+  assert.deepEqual(edited.effects, { blur: 12 })
+  assert.equal(edited.rotation_deg, 90)
+  assert.equal(edited.volume, 0)
+  for (const clip of [before, after]) {
+    assert.equal(clip.effects, undefined)
+    assert.equal(clip.rotation_deg, 0)
+    assert.notEqual(clip.volume, 0)
+  }
+  assert.ok(engine.undo())
+  assert.equal(getTimeline(engine).tracks[0].clips.length, 1)
+})
+
+test('delete only the requested range measured from the clip start', () => {
+  const { engine, clipId } = engineWithClip(60, 360)
+  applyListedOps(engine, [
+    { op: 'remove', clip_id: clipId, range: { basis: 'clip', start_s: 0, end_s: 5 } },
+  ], new Map(), 'Remove intro')
+  const [remaining] = getTimeline(engine).tracks[0].clips
+  assert.equal(remaining.start_s, 7)
+  assert.equal(remaining.in_s, 5)
+  assert.equal(remaining.duration_s, 7)
 })

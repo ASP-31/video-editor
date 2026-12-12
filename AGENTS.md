@@ -66,13 +66,17 @@ Sense tools run in the worker: `search_vault`, `similar`, `get_frame`, `transcri
 
 Tracks: V1 and V2 video, A1 audio, T1 elements (text).
 
-Host ops (`coerceOps` / `applyOps`): `set_stage`, `add_clip`, `add_text`, `trim`, `split`, `move`, `remove`, `set_volume`, `update_text`, `crossfade`, `set_transform`, `set_motion`.
+Host ops (`coerceOps` / `applyOps`): `set_stage`, `add_clip`, `add_text`, `trim`, `split`, `move`, `remove`, `set_volume`, `update_text`, `crossfade`, `set_transform`, `set_motion`, `set_effects`.
 
 `clip_id` is a host alias for a clip created in the same batch. `vault_id` must already be in the library the browser sent or that search returned.
 
 `set_transform` `rotation` is degrees clockwise. `applyOps` passes that number to `setClipRotation` in `src/host/rotate.ts`, which writes radians on `transform.rotation` inside the command's one undo step. ClipMenu uses the same helper. When the request includes `selected_clip_ids`, trim, set_transform, set_motion, remove, and split use those ids. The list order is selection order (modifier-click order from Elah's selection set), and the planner roster numbers that order. A command that names different ordinals keeps a different op on each one. A uniform edit such as rotate all selected still applies to every selected id. A later rotate keeps an explicit `scale`.
 
 `set_motion` is a straight line on one property: `rotation` (degrees), `scale`, `x`, `y`, or `opacity`. Send `from`, `to`, and `duration_s`, or at least two `keys` of `{t_s, value}`. `t_s` is seconds from the clip start. The host stores the keys on the clip and samples them inside `resolveTimeline`. Preview and the export worker both import that function, so both see every frame. A static `set_transform`, text position, or clip-menu slider clears motion only on the properties it changes. `zoom` is an alias for `scale`.
+
+`set_effects` applies blur, glow, and color grading to selected video or image clips. Supply a partial `effects` object to update individual controls or `null` to clear all effects. Settings are stored on the clip and passed to the shared WebGL shader in Preview and export. `vite.visual-effects.ts` connects the shader to Elah's preview layers and export worker.
+
+Clip edits can carry `range: {basis, start_s, end_s}`. `basis` is `clip` for seconds from the clip start or `timeline` for project time. The host splits at the range boundaries within the same undo batch and applies the operation only to the matching segment. Placement, new titles, crossfades, and explicit splits have their own timing fields.
 
 Extending an animation ("extend the rotation to 8 seconds") is `set_motion` with the same endpoints and the new span. The planner rewrites a duration-only `trim` on that command into that `set_motion`. On an image, `set_motion` or a longer `trim` grows `durationFrames` and `sourceDurationFrames` together so the still stays up for the whole animation. Video and audio out-points stay inside the file. `Ctrl+Z` or `⌘Z` undoes the last host edit when a text field is empty; `Ctrl+Shift+Z`, `⌘Shift+Z`, and `Ctrl+Y` redo. The timeline toolbar buttons use the same stack. Each `applyOps` batch is one step.
 
